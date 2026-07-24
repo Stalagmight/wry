@@ -3,6 +3,12 @@
 // SPDX-License-Identifier: MIT
 
 //! Unix platform extensions for [`WebContext`](super::WebContext).
+//
+// STALAGMIGHT LOCAL MODIFICATION (see ../../MODIFICATIONS.md): this file installs
+// `WebKitMemoryPressureSettings` on the `WebContext` from environment variables so
+// the WebKit web process returns freed memory to the OS. The only changes from the
+// upstream wry 0.53.5 source are `stalagmight_memory_pressure_settings()` below and
+// its single call site inside `WebContextImpl::new`.
 
 use crate::{Error, RequestAsyncResponder};
 use gtk::glib::{self, MainContext, ObjectExt};
@@ -20,6 +26,47 @@ use webkit2gtk::{
   URIRequest, URIRequestExt, URISchemeRequest, URISchemeRequestExt, URISchemeResponse,
   URISchemeResponseExt, WebContext, WebContextExt as Webkit2gtkContextExt, WebView, WebViewExt,
 };
+
+/// STALAGMIGHT LOCAL MODIFICATION (see ../../MODIFICATIONS.md).
+///
+/// Build `WebKitMemoryPressureSettings` from `STALAGMIGHT_WEBKIT_MEM_*`
+/// environment variables, or return `None` when the feature is disabled (the
+/// limit variable is unset, empty, or `0`). Stalagmight sets these variables
+/// before the Tauri builder starts (Linux only); with them unset this is a
+/// no-op and wry behaves exactly like upstream.
+///
+/// - `STALAGMIGHT_WEBKIT_MEM_LIMIT_MB` (u32): total memory limit in MB. Unset/0
+///   disables the whole feature.
+/// - `STALAGMIGHT_WEBKIT_MEM_CONSERVATIVE` (f64, default 0.33): fraction of the
+///   limit at which WebKit begins releasing non-critical caches.
+/// - `STALAGMIGHT_WEBKIT_MEM_STRICT` (f64, default 0.5): fraction at which
+///   WebKit performs an aggressive, synchronous release.
+/// - `STALAGMIGHT_WEBKIT_MEM_KILL` (f64, default 0.0 = never): fraction at which
+///   the web process is killed. 0 disables killing.
+/// - `STALAGMIGHT_WEBKIT_MEM_POLL` (f64 seconds, default 3.0): usage poll
+///   interval for the pressure handler.
+fn stalagmight_memory_pressure_settings() -> Option<webkit2gtk::MemoryPressureSettings> {
+  fn env_f64(key: &str) -> Option<f64> {
+    std::env::var(key).ok()?.trim().parse().ok()
+  }
+
+  let limit_mb: u32 = std::env::var("STALAGMIGHT_WEBKIT_MEM_LIMIT_MB")
+    .ok()?
+    .trim()
+    .parse()
+    .ok()?;
+  if limit_mb == 0 {
+    return None;
+  }
+
+  let mut settings = webkit2gtk::MemoryPressureSettings::new();
+  settings.set_memory_limit(limit_mb);
+  settings.set_conservative_threshold(env_f64("STALAGMIGHT_WEBKIT_MEM_CONSERVATIVE").unwrap_or(0.33));
+  settings.set_strict_threshold(env_f64("STALAGMIGHT_WEBKIT_MEM_STRICT").unwrap_or(0.5));
+  settings.set_kill_threshold(env_f64("STALAGMIGHT_WEBKIT_MEM_KILL").unwrap_or(0.0));
+  settings.set_poll_interval(env_f64("STALAGMIGHT_WEBKIT_MEM_POLL").unwrap_or(3.0));
+  Some(settings)
+}
 
 #[derive(Debug)]
 pub struct WebContextImpl {
@@ -44,6 +91,15 @@ impl WebContextImpl {
       }
       context_builder = context_builder.website_data_manager(&data_manager);
     }
+
+    // STALAGMIGHT LOCAL MODIFICATION: apply memory-pressure settings from the
+    // environment. `memory-pressure-settings` is a construct-only property on
+    // WebKitWebContext, read when the web process is spawned, so it MUST be set
+    // here at builder time (it cannot be changed after `build()`).
+    if let Some(settings) = stalagmight_memory_pressure_settings() {
+      context_builder = context_builder.memory_pressure_settings(&settings);
+    }
+
     let context = context_builder.build();
 
     Self::create_context(context)
