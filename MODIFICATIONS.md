@@ -3,8 +3,8 @@
 This is a vendored copy of [`wry`](https://github.com/tauri-apps/wry) v0.53.5 by
 the Tauri Programme, used under its MIT OR Apache-2.0 license (see
 `LICENSE-MIT` / `LICENSE-APACHE`). It is embedded in Stalagmight via
-`[patch.crates-io]` in `src-tauri/Cargo.toml` so we can carry one small fix the
-upstream release lacks.
+`[patch.crates-io]` in `src-tauri/Cargo.toml` so we can carry two small fixes
+the upstream release lacks.
 
 ## Why
 
@@ -40,8 +40,10 @@ sampling the web process RSS, with the settings applied vs disabled:
 
 ## Change from upstream v0.53.5
 
-Only `src/webkitgtk/web_context.rs` is modified. Two additions, both clearly
-marked with `STALAGMIGHT LOCAL MODIFICATION` comments:
+Two files are modified, both clearly marked with `STALAGMIGHT LOCAL MODIFICATION`
+comments:
+
+### 1. Linux WebKit memory-pressure settings (`src/webkitgtk/web_context.rs`)
 
 - A free function `stalagmight_memory_pressure_settings()` that builds a
   `webkit2gtk::MemoryPressureSettings` from `STALAGMIGHT_WEBKIT_MEM_*`
@@ -59,7 +61,36 @@ patching this constructor is the least-invasive option. Stalagmight sets the
 environment variables (Linux only, default on) in `src-tauri/src/lib.rs`
 `run()` before the Tauri builder starts.
 
-Environment variables (see the doc comment on the function):
+### 2. Windows WebView2 pinch-zoom override (`src/webview2/mod.rs`)
+
+On Windows, upstream wry passes `attributes.zoom_hotkeys_enabled` (which Tauri
+defaults to `false`) to both `SetIsZoomControlEnabled` and
+`SetIsPinchZoomEnabled`. Neither macOS (`wkwebview`) nor Linux (`webkitgtk`)
+disables pinch zoom when `zoom_hotkeys_enabled` is `false`. On Windows
+Precision Touchpads, Chromium/WebView2 routes pinch gestures through
+DirectManipulation and synthesizes `wheel` events with `ctrlKey: true`; setting
+`IsPinchZoomEnabled(false)` suppresses pinch at the WebView2 layer before
+MapLibre sees those events. Enabling `zoom_hotkeys_enabled` in Tauri is not
+viable because it also enables `SetIsZoomControlEnabled(true)` on Windows and
+injects Tauri's `zoom-hotkey.js` on macOS/Linux (fighting Stalagmight's own
+`useUiScale` handler).
+
+`ICoreWebView2Settings5::SetIsPinchZoomEnabled` applies to the next navigation,
+so it must be set inside `set_webview_settings()` before `webview.Navigate()`.
+
+- A free function `stalagmight_pinch_zoom_override()` reads
+  `STALAGMIGHT_WEBVIEW2_PINCH_ZOOM` (`"1"` / `"true"` -> `Some(true)`,
+  `"0"` / `"false"` -> `Some(false)`, unset or other -> `None`).
+- A single call site inside `set_webview_settings()` uses
+  `stalagmight_pinch_zoom_override().unwrap_or(attributes.zoom_hotkeys_enabled)`
+  for `settings5.SetIsPinchZoomEnabled(...)`, leaving `SetIsZoomControlEnabled`
+  untouched.
+
+Stalagmight sets `STALAGMIGHT_WEBVIEW2_PINCH_ZOOM=1` (Windows only) at the top
+of `src-tauri/src/lib.rs` `run()` before the Tauri builder starts, and guards
+against unintended page-scale zoom outside map canvases in the frontend.
+
+Environment variables (see the doc comments on both functions):
 
 | Variable | Type | Default | Meaning |
 |----------|------|---------|---------|
@@ -68,7 +99,8 @@ Environment variables (see the doc comment on the function):
 | `STALAGMIGHT_WEBKIT_MEM_STRICT` | f64 | 0.5 | Fraction for the aggressive, synchronous release. |
 | `STALAGMIGHT_WEBKIT_MEM_KILL` | f64 | 0.0 | Fraction at which the web process is killed. 0 = never. |
 | `STALAGMIGHT_WEBKIT_MEM_POLL` | f64 (s) | 3.0 | Poll interval for the pressure handler. |
+| `STALAGMIGHT_WEBVIEW2_PINCH_ZOOM` | bool (`1`/`0`/`true`/`false`) | (unset) | Overrides WebView2 `IsPinchZoomEnabled` independently of `zoom_hotkeys_enabled`. |
 
-With the variables unset, the function returns `None` and this copy behaves
+With the variables unset, both functions return `None` and this copy behaves
 byte-for-byte like upstream wry 0.53.5 (verify with a diff against the crates.io
 source for that version).

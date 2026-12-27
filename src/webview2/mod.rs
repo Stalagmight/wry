@@ -1,6 +1,12 @@
 // Copyright 2020-2023 Tauri Programme within The Commons Conservancy
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
+//
+// STALAGMIGHT LOCAL MODIFICATION (see ../../MODIFICATIONS.md): this file allows
+// overriding WebView2's `IsPinchZoomEnabled` via `STALAGMIGHT_WEBVIEW2_PINCH_ZOOM`
+// independently of `zoom_hotkeys_enabled` (`SetIsZoomControlEnabled`). The only
+// changes from upstream wry 0.53.5 are `stalagmight_pinch_zoom_override()` below
+// and its single call site inside `set_webview_settings`.
 
 mod drag_drop;
 mod util;
@@ -32,6 +38,22 @@ use crate::{
   proxy::ProxyConfig, Error, MemoryUsageLevel, NewWindowFeatures, NewWindowOpener,
   NewWindowResponse, PageLoadEvent, Rect, RequestAsyncResponder, Result, WebViewAttributes, RGBA,
 };
+
+/// STALAGMIGHT LOCAL MODIFICATION (see ../../MODIFICATIONS.md).
+///
+/// Decouple WebView2's `IsPinchZoomEnabled` from `zoom_hotkeys_enabled` when
+/// `STALAGMIGHT_WEBVIEW2_PINCH_ZOOM` is set (`"1"` / `"true"` -> `true`,
+/// `"0"` / `"false"` -> `false`). With the variable unset, returns `None` and
+/// `set_webview_settings` falls back to `attributes.zoom_hotkeys_enabled`,
+/// behaving identically to upstream wry 0.53.5.
+fn stalagmight_pinch_zoom_override() -> Option<bool> {
+  let raw = std::env::var("STALAGMIGHT_WEBVIEW2_PINCH_ZOOM").ok()?;
+  match raw.trim().to_ascii_lowercase().as_str() {
+    "1" | "true" => Some(true),
+    "0" | "false" => Some(false),
+    _ => None,
+  }
+}
 
 type EventRegistrationToken = i64;
 
@@ -582,7 +604,13 @@ impl InnerWebView {
     }
 
     if let Ok(settings5) = settings.cast::<ICoreWebView2Settings5>() {
-      settings5.SetIsPinchZoomEnabled(attributes.zoom_hotkeys_enabled)?;
+      // STALAGMIGHT LOCAL MODIFICATION (see ../../MODIFICATIONS.md): allow
+      // enabling WebView2 pinch zoom without turning on `zoom_hotkeys_enabled`
+      // (`SetIsZoomControlEnabled`). Runs strictly before `webview.Navigate`,
+      // because `IsPinchZoomEnabled` applies to the next navigation.
+      let pinch_zoom_enabled =
+        stalagmight_pinch_zoom_override().unwrap_or(attributes.zoom_hotkeys_enabled);
+      settings5.SetIsPinchZoomEnabled(pinch_zoom_enabled)?;
     }
 
     if let Ok(settings6) = settings.cast::<ICoreWebView2Settings6>() {
